@@ -116,6 +116,8 @@ unknown the bus probes once first. An agent below `routing.fallbackThreshold` (d
 skipped and the work is handed to DSH to finish, with a handoff document written to
 `~/.agent-bus/handoffs/`.
 
+Grok is read from its `/usage` billing log (the desktop app keeps no local quota file).
+
 See **[bus/README.md](bus/README.md)** for the full protocol, configuration and rollback.
 
 ---

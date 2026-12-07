@@ -114,7 +114,7 @@ conversation: msg_yyy | hop 1/6
   - `fiveHour`（primary，300 分钟）
   - `weekly`（secondary，10080 分钟）
   剩余百分比 = 100 − usedPercent；两者取较小值作为有效剩余。
-- **Grok**：尝试 `grok usage --json`（本机 1.0.98 不可用，返回 null）。
+- **Grok（桌面版）**：读取引擎自己 `/usage` 写出的 billing 日志（`~/.grok/logs/unified.jsonl` 里的 `billing: fetched credits config`，取 `creditUsagePercent`）。桌面版（Cursor 内核）没有本地额度文件、也没有对外接口，日志超过 12 小时视为 stale、不参与路由；也可配 `quotaProbe.cmd`，或用 `quota-report` 手动上报。
 - **其它**：在 agent 配置里写 `quotaProbe.cmd`（取 stdout 第一个数字为百分比）。
 - **手动**：`node cli.mjs quota-report --agent codex --weekly 5 --five-hour 20`。
 

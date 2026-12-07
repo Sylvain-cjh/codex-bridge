@@ -102,7 +102,7 @@ function readState() {
 /** Effective remaining quota as a percentage 0..100, or null when unknown. */
 function effectiveRemaining(entry) {
   const quota = entry?.quota
-  if (!quota) return null
+  if (!quota || quota.stale) return null
   const values = []
   if (quota.windows && typeof quota.windows === 'object') {
     for (const window of Object.values(quota.windows)) {
@@ -215,19 +215,51 @@ function probeCodex() {
   })
 }
 
-/** Best-effort Grok plan usage; may return null on builds without a background service. */
-async function probeGrok(agent) {
-  const bin = agent.bin || join(homedir(), '.grok', 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok')
-  const result = await runArgv(bin, ['usage', '--json'], { timeoutMs: 10000 })
-  if (!result.ok) return null
-  const text = String(result.stdout ?? '').trim()
-  if (!text.startsWith('{')) return null
+/** Read Grok quota from the engine's own `/usage` billing log — no CLI invocation. */
+function probeGrokFromLogs(agent) {
+  const home = agent?.home ?? join(homedir(), '.grok')
+  const logPath = join(home, 'logs', 'unified.jsonl')
+  if (!existsSync(logPath)) return null
+  let text
   try {
-    const data = JSON.parse(text)
-    const remaining = Number(data.remaining ?? data.remainingPercent ?? data.remaining_percent ?? NaN)
-    if (Number.isFinite(remaining)) return { remaining: Math.max(0, Math.min(100, remaining)), source: 'grok-usage' }
-  } catch { /* not JSON */ }
-  return null
+    text = readFileSync(logPath, 'utf8')
+  } catch {
+    return null
+  }
+  let last = null
+  for (const line of text.split('\n')) {
+    if (!line.includes('billing: fetched credits config')) continue
+    try {
+      const record = JSON.parse(line)
+      if (record?.ctx?.config && typeof record.ctx.config.creditUsagePercent === 'number') last = record
+    } catch { /* skip bad line */ }
+  }
+  if (!last) return null
+  const config = last.ctx.config
+  const remaining = Math.max(0, Math.min(100, 100 - config.creditUsagePercent))
+  const period = String(config.currentPeriod?.type ?? '')
+  const windowKey = /WEEK/i.test(period) ? 'weekly' : (/FIVE|HOUR/i.test(period) ? 'fiveHour' : 'weekly')
+  const windows = {}
+  windows[windowKey] = {
+    remaining,
+    resetAt: config.billingPeriodEnd ? Date.parse(config.billingPeriodEnd) : null,
+    period,
+  }
+  const ts = last.ts ?? null
+  const ageMs = ts ? Date.now() - Date.parse(ts) : Number.POSITIVE_INFINITY
+  return {
+    windows,
+    source: 'grok-usage-log',
+    subscriptionTier: last.ctx.subscriptionTier ?? null,
+    logTs: ts,
+    stale: !(ageMs < 12 * 3600 * 1000),
+  }
+}
+
+async function probeGrok(agent) {
+  // an explicit quotaProbe.cmd is handled by the generic branch in doProbe
+  if (Array.isArray(agent?.quotaProbe?.cmd) && agent.quotaProbe.cmd.length > 0) return null
+  return probeGrokFromLogs(agent)
 }
 
 async function doProbe(name, config) {
@@ -235,16 +267,15 @@ async function doProbe(name, config) {
   if (!agent) return null
   let result = null
   try {
-    if (name === 'codex') result = await probeCodex()
-    else if (name === 'grok') result = await probeGrok(agent)
-    else if (Array.isArray(agent.quotaProbe?.cmd) && agent.quotaProbe.cmd.length > 0) {
+    if (Array.isArray(agent.quotaProbe?.cmd) && agent.quotaProbe.cmd.length > 0) {
       const [command, ...rest] = agent.quotaProbe.cmd
       const run = await runArgv(command, rest, { timeoutMs: agent.quotaProbe.timeoutMs ?? 10000 })
       if (run.ok) {
         const match = /(\d+(?:\.\d+)?)/.exec(String(run.stdout ?? ''))
         if (match) result = { remaining: Math.max(0, Math.min(100, Number(match[1]))), source: 'quotaProbe' }
       }
-    }
+    } else if (name === 'codex') result = await probeCodex()
+    else if (name === 'grok') result = await probeGrok(agent)
   } catch {
     result = null
   }
@@ -702,9 +733,13 @@ async function handle(request, response) {
         selectable: score >= 0,
         reason,
         remaining,
+        rawRemaining: entry.quota?.remaining ?? (entry.quota?.windows ? Object.values(entry.quota.windows).reduce((min, w) => (typeof w?.remaining === 'number' ? Math.min(min, w.remaining) : min), 100) : null),
         windows: entry.quota?.windows ?? null,
         source: entry.quota?.source ?? null,
         planType: entry.quota?.planType ?? null,
+        stale: entry.quota?.stale ?? false,
+        logTs: entry.quota?.logTs ?? null,
+        subscriptionTier: entry.quota?.subscriptionTier ?? null,
         resetAt: entry.quota?.resetAt ?? null,
         probedAt: entry.quotaProbeAt ?? null,
         probeOk: entry.quotaProbeOk ?? null,

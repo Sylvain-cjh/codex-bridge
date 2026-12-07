@@ -118,7 +118,7 @@ to reply, use bus_send({ "to": "codex", ... }).
   - `fiveHour` (primary, 300 min)
   - `weekly` (secondary, 10080 min)
   Remaining % = 100 − usedPercent; the lower of the two is the effective remaining.
-- **Grok**: tries `grok usage --json` (unavailable on the local 1.0.98 build → null).
+- **Grok (desktop)**: reads the engine's own `/usage` billing log (`billing: fetched credits config` in `~/.grok/logs/unified.jsonl`, field `creditUsagePercent`). The Cursor-based desktop app keeps no local quota file and exposes no API; a record older than 12 h is treated as stale and ignored for routing. You can also set `quotaProbe.cmd` or report manually with `quota-report`.
 - **Other**: set `quotaProbe.cmd` on the agent (first number in stdout is the percentage).
 - **Manual**: `node cli.mjs quota-report --agent codex --weekly 5 --five-hour 20`.
 

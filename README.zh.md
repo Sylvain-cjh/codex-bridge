@@ -292,6 +292,8 @@ node cli.mjs status
 某端剩余低于 `routing.fallbackThreshold`（默认 3%）时跳过它，把工作交给 DSH 收尾，
 并在 `~/.agent-bus/handoffs/` 生成交接文档。
 
+Grok 的额度从其 `/usage` 的 billing 日志读取（桌面版没有本地额度文件）。
+
 ### 回滚
 
 ```powershell
