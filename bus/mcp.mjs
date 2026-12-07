@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+/**
+ * Agent Bus MCP adapter (stdio, newline-delimited JSON-RPC 2.0).
+ *
+ * Mount the same file in every client, telling it who it is:
+ *   node mcp.mjs --agent codex
+ *   node mcp.mjs --agent grok
+ *
+ * Tools are thin wrappers over the local bus server; posting never blocks on the peer.
+ */
+import { createInterface } from 'node:readline'
+import { busFetch, loadConfig } from './lib.mjs'
+
+function parseAgent() {
+  const argv = process.argv.slice(2)
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--agent') return argv[i + 1] ?? null
+    if (argv[i].startsWith('--agent=')) return argv[i].slice('--agent='.length)
+  }
+  return process.env.AGENT_BUS_SELF ?? null
+}
+
+const SELF = parseAgent()
+
+const TOOLS = [
+  {
+    name: 'bus_send',
+    description:
+      '把消息投给另一个 agent（codex / grok / dsh），立即返回，不等对方回复。消息先落盘再投递，对方没开着也不会丢。要回话时把 replyTo 设成收到的消息 id。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', enum: ['codex', 'grok', 'dsh'], description: '目标 agent。' },
+        text: { type: 'string', description: '消息正文；开头写一句主题，便于对方路由。' },
+        topic: { type: 'string', description: '可选主题标签。' },
+        sessionId: { type: 'string', description: '目标会话 id（各端不同：Codex thread UUID、DSH sessionId、Grok session id）。省略则用该端配置的 defaultSession。' },
+        replyTo: { type: 'string', description: '若要回应某条消息，填它的 id。' },
+        replyExpected: { type: 'boolean', description: '是否需要对方回话。默认 false。' },
+      },
+      required: ['to', 'text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'bus_inbox',
+    description:
+      '取出投给本 agent 的待处理消息。每轮会话开始时先调用一次。返回的每条消息会被标记为 delivered，但仍在队列里，直到 bus_ack 归档。',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string', description: '可选主题过滤。' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'bus_ack',
+    description: '把处理完的消息归档（从 inbox 移到 done）。只对确实处理完的 id 调用。',
+    inputSchema: {
+      type: 'object',
+      properties: { ids: { type: 'array', items: { type: 'string' }, description: 'bus_inbox 返回的消息 id。' } },
+      required: ['ids'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'bus_status',
+    description: '查看总线状态：各 agent 的待处理/已投递数量、最近消息；给 id 则返回单条消息及其投递结果。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: '可选：单条消息 id。' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'bus_agents',
+    description: '列出总线里配置的 agent 及其投递方式。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'bus_sessions',
+    description: '列出某个 agent 的最近会话，拿到 sessionId 后可指定投递目标。agent 取 codex / grok / dsh。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', enum: ['codex', 'grok', 'dsh'], description: '要列哪一端的会话，默认 codex。' },
+        limit: { type: 'number', description: '返回条数，默认 20。' },
+      },
+      additionalProperties: false,
+    },
+  },
+]
+
+const INSTRUCTIONS = [
+  SELF ? `你是 agent bus 里的「${SELF}」。` : '你接入了 agent bus。',
+  '每轮会话开始先调用 bus_inbox 取件；有消息就处理，处理完用 bus_ack 归档。',
+  '需要别的 agent 帮忙时用 bus_send（fire-and-forget，不要轮询等待）。',
+  'replyExpected 默认 false，能结束链路就不要要求回复，避免无限互相调用。',
+].join(' ')
+
+function textResult(value) {
+  return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] }
+}
+
+async function callTool(name, args) {
+  const config = loadConfig()
+  switch (name) {
+    case 'bus_send': {
+      if (!SELF) throw new Error('MCP adapter started without --agent; cannot set from')
+      if (!args?.to) throw new Error('to is required')
+      if (!args?.text) throw new Error('text is required')
+      const payload = await busFetch(config, '/send', {
+        method: 'POST',
+        body: { from: SELF, to: args.to, text: String(args.text), topic: args.topic, sessionId: args.sessionId, replyTo: args.replyTo, replyExpected: Boolean(args.replyExpected) },
+      })
+      return textResult({ ...payload, note: '已受理，投递在后台进行；本轮可以直接结束。' })
+    }
+    case 'bus_inbox': {
+      if (!SELF) throw new Error('MCP adapter started without --agent; cannot read inbox')
+      const qs = new URLSearchParams({ agent: SELF })
+      if (args?.topic) qs.set('topic', String(args.topic))
+      return textResult(await busFetch(config, `/inbox?${qs}`))
+    }
+    case 'bus_ack': {
+      const ids = Array.isArray(args?.ids) ? args.ids : []
+      if (ids.length === 0) throw new Error('ids is required')
+      return textResult(await busFetch(config, '/ack', { method: 'POST', body: { ids } }))
+    }
+    case 'bus_status': {
+      const qs = args?.id ? `?id=${encodeURIComponent(args.id)}` : ''
+      return textResult(await busFetch(config, `/status${qs}`))
+    }
+    case 'bus_agents':
+      return textResult(await busFetch(config, '/agents'))
+    case 'bus_sessions': {
+      const agent = args?.agent ?? 'codex'
+      const limit = args?.limit ? `&limit=${encodeURIComponent(args.limit)}` : ''
+      return textResult(await busFetch(config, `/sessions?agent=${encodeURIComponent(agent)}${limit}`))
+    }
+    default:
+      throw new Error(`unknown tool: ${name}`)
+  }
+}
+
+function respond(id, result) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`) }
+function respondError(id, code, message) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`) }
+
+async function handle(message) {
+  const { id, method, params } = message
+  if (method === undefined) return
+  switch (method) {
+    case 'initialize':
+      return respond(id, {
+        protocolVersion: params?.protocolVersion ?? '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: `agent-bus-${SELF ?? 'client'}`, version: '0.1.0' },
+        instructions: INSTRUCTIONS,
+      })
+    case 'notifications/initialized':
+    case 'initialized':
+      return
+    case 'ping':
+      return respond(id, {})
+    case 'tools/list':
+      return respond(id, { tools: TOOLS })
+    case 'tools/call': {
+      try {
+        return respond(id, await callTool(params?.name, params?.arguments ?? {}))
+      } catch (error) {
+        return respond(id, { content: [{ type: 'text', text: `bus call failed: ${error instanceof Error ? error.message : String(error)}` }], isError: true })
+      }
+    }
+    default:
+      if (id !== undefined) respondError(id, -32601, `method not found: ${method}`)
+  }
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('line', (line) => {
+  const trimmed = line.trim()
+  if (!trimmed) return
+  let message
+  try { message = JSON.parse(trimmed) } catch { process.stderr.write('agent-bus: ignoring non-JSON line\n'); return }
+  void handle(message).catch((error) => process.stderr.write(`agent-bus: ${error?.message ?? error}\n`))
+})

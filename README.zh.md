@@ -1,8 +1,12 @@
-# DSH ⇄ Codex 消息接力
+# DSH ⇄ Codex 消息接力 · Agent Bus
+
+[English](README.md) · **简体中文**
 
 让 Codex 和 DSH 互相投递消息，**发完就结束，不保持等待**。
 
 核心约定：每一跳都是单向投递。发送方写进对方能取到的地方就返回，自己的 turn 到此为止；接收方下次运行时来取。没有长轮询，没有「等回复」。
+
+> **另见：[Agent Bus](bus/README.md)** —— 在 DSH ⇄ Codex 之外，还把 **Codex 桌面版** 与 **Grok Build 桌面版** 接入同一条总线（MCP / CLI 双通道，三端互投）。本文件只讲原有的 DSH ⇄ Codex CLI 通道。
 
 ## 安装
 
@@ -198,3 +202,95 @@ node D:/deepseek-harness/default-workspace/codex-bridge/scripts/ask-codex.mjs "�
 2. **队列是全局的，不是按 Codex 会话隔离的。** 用 `--topic` 区分主题；同 topic 的多条消息按投递顺序排。
 3. **插件改动要重启 DSH**（或者用 `plugin_manager` 把 `include:codex-bridge` 关掉再打开）。MCP server 是每次 Codex 启动新起的，改完立即生效。
 4. Codex 侧的 `dsh_post_message` 如果 DSH 没在跑会直接报错，不会悄悄进队列——这是有意的，避免消息「消失在没人取的地方」。
+
+---
+
+## Agent Bus（Codex 桌面版 / Grok Build 桌面版 / DSH）
+
+在原有 DSH ⇄ Codex 桥接之上扩展出的第二条通道：三个 agent 互相派活、传消息、要第二意见。
+Windows 原生 Node（≥20），无第三方依赖，状态在 `~/.agent-bus/`。完整说明见 **[bus/README.md](bus/README.md)**。
+
+```
+        Codex 桌面版        Grok Build 桌面版        DSH
+             │                     │                 │
+             └────── MCP / CLI ────┴──── bus server ──┘
+                                    │
+                        ~/.agent-bus/（messages + done + config）
+```
+
+### 与旧桥接的关系
+
+- 原有 `index.js` + `mcp/dsh-bridge-mcp.mjs` **保留不动**，仍是 DSH ⇄ Codex CLI 的通道。
+- `bus/` 是并存的第二条通道，把桌面版 Codex、桌面版 Grok Build、DSH 一起纳入。
+- 两者互不依赖：停掉或删除 `bus/`，旧桥照常工作。
+
+### 文件
+
+| 文件 | 作用 |
+|---|---|
+| `bus/server.mjs` | 总线服务端（HTTP 127.0.0.1:53700，token 鉴权，队列 + 投递 + hop 防环） |
+| `bus/mcp.mjs` | MCP 适配器（stdio）：`bus_send` / `bus_inbox` / `bus_ack` / `bus_status` / `bus_agents` / `bus_sessions` |
+| `bus/cli.mjs` | 命令行：`send` / `inbox` / `ack` / `status` / `sessions` |
+| `bus/install.mjs` | 幂等安装：写配置、注册 MCP |
+| `bus/control.mjs` | `start` / `stop` / `status` / `restart` |
+| `bus/lib.mjs` | 共享工具 |
+
+### 安装
+
+```powershell
+cd bus
+node install.mjs
+node control.mjs start
+node cli.mjs agents
+```
+
+重启 Codex 桌面版与 Grok Build 桌面版，让 MCP 生效。
+
+### 三端投递能力（实测）
+
+| 目标 | 投递方式 | 自动程度 |
+|---|---|---|
+| DSH | `POST /codex-bridge/sessions/{id}/prompt` | 全自动开 turn |
+| Codex 桌面版 | `codex queue --thread <UUID> --message <信封> [--resume]` | 进会话队列，可唤醒 daemon |
+| Grok Build 桌面版 | 仅入队，等对方 `bus_inbox` 取 | 手动取件（无 queue 命令） |
+
+### 用法
+
+```bash
+node cli.mjs sessions --agent codex
+node cli.mjs send --from dsh --to codex --text "帮我审一下这个 diff" --session <thread-uuid>
+node cli.mjs status
+```
+
+模型侧用 MCP 工具：`bus_inbox()` 先取件，`bus_send(...)` 投递，`bus_ack(ids)` 归档。
+
+### 配置 `~/.agent-bus/config.json`
+
+```json
+{
+  "port": 53700,
+  "token": "<自动生成>",
+  "agents": {
+    "dsh":   { "kind": "http", "url": "http://127.0.0.1:56632/codex-bridge", "tokenFile": "C:/Users/<you>/.dsh-codex-bridge/token", "autoDeliver": true },
+    "codex": { "kind": "codex", "autoDeliver": true, "resume": true },
+    "grok":  { "kind": "grok", "mode": "queue", "bin": "C:/Users/<you>/.grok/bin/grok.exe", "autoDeliver": true }
+  }
+}
+```
+
+### 已知限制
+
+1. **Codex headless 审批**：`codex exec` 里 MCP 工具会被 `approval policy is never` 取消（Codex 上游问题）；桌面界面点一次允许即可，配置已加 `default_tools_approval_mode = "approve"`。
+2. **Grok 桌面版不自动收**：需要它自己 `bus_inbox`。
+3. **额度**：真实投递会消耗目标端额度。
+4. **队列不加密**：本机 `~/.agent-bus`，权限随当前用户。
+
+### 回滚
+
+```powershell
+node control.mjs stop
+codex mcp remove agent_bus
+C:\Users\<you>\.grok\bin\grok.exe mcp remove agent_bus
+```
+
+再删 `~/.agent-bus`、`~/.agents/skills/agent-bus`。原有 `dsh` MCP 配置不受影响。
