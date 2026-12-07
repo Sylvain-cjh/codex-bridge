@@ -64,6 +64,19 @@ async function main() {
     }
     case 'status':
       return busFetch(config, args.id ? `/status?id=${encodeURIComponent(args.id)}` : '/status')
+    case 'quota':
+      return busFetch(config, '/quota')
+    case 'quota-report': {
+      if (!args.agent) fail('--agent is required')
+      const body = { agent: args.agent, source: args.source ?? 'manual' }
+      if (args.remaining !== undefined) body.remaining = Number(args.remaining)
+      if (args['weekly'] !== undefined || args['five-hour'] !== undefined) {
+        body.windows = {}
+        if (args['weekly'] !== undefined) body.windows.weekly = { remaining: Number(args.weekly) }
+        if (args['five-hour'] !== undefined) body.windows.fiveHour = { remaining: Number(args['five-hour']) }
+      }
+      return busFetch(config, '/quota', { method: 'POST', body })
+    }
     case 'agents':
       return busFetch(config, '/agents')
     case 'sessions': {

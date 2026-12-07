@@ -106,6 +106,47 @@ conversation: msg_yyy | hop 1/6
 - `codex.resume=false`：只入队，不尝试唤醒会话（更安静）。
 - `grok.mode="exec"`：改用 `grok agent headless --resume <id> --message` 直接跑（实验性；CLI 无 queue，风险自担）。
 
+## 额度路由与兜底
+
+### 额度从哪来
+
+- **Codex**：通过 `codex app-server` 的 JSON-RPC `account/rateLimits/read` 读取真实额度，得到两个窗口：
+  - `fiveHour`（primary，300 分钟）
+  - `weekly`（secondary，10080 分钟）
+  剩余百分比 = 100 − usedPercent；两者取较小值作为有效剩余。
+- **Grok**：尝试 `grok usage --json`（本机 1.0.98 不可用，返回 null）。
+- **其它**：在 agent 配置里写 `quotaProbe.cmd`（取 stdout 第一个数字为百分比）。
+- **手动**：`node cli.mjs quota-report --agent codex --weekly 5 --five-hour 20`。
+
+额度未知或过期（默认 300 秒 TTL）时，下一次路由/查询会**先自动探测一次**再决定。
+
+### 路由与兜底规则
+
+1. `to: "auto"`：在可路由 agent 里挑剩余额度最多的（跳过冷却中的、低于阈值的）。
+2. 显式目标若剩余 < `routing.fallbackThreshold`（默认 3%），**不投给它**，改投 `routing.fallbackAgent`（默认 dsh）收尾。
+3. 投递报 usage limit 时，同样冷却该 agent 并转 DSH 收尾。
+4. 每次兜底都在 `~/.agent-bus/handoffs/` 生成交接文档（原目标、剩余额度、原消息、收尾指令）。
+
+### 命令
+
+```bash
+node cli.mjs quota                                   # 查看各端额度（未知会自动探测）
+node cli.mjs quota-report --agent codex --weekly 5   # 手动上报周额度
+node cli.mjs quota-report --agent grok --remaining 40
+```
+
+### 配置
+
+```json
+"routing": {
+  "cooldownMinutes": 30,
+  "fallbackAgent": "dsh",
+  "fallbackThreshold": 3,
+  "probeTtlSeconds": 300,
+  "probeBeforeRoute": true
+}
+```
+
 ## 已知限制
 
 1. **Codex headless 审批**：`codex exec` 这类非交互会话里，MCP 工具会被 `approval policy is never` 取消（Codex 上游已知问题）。桌面版交互界面里点一次"允许"即可；`~/.codex/config.toml` 的 `[mcp_servers.agent_bus]` 已加 `default_tools_approval_mode = "approve"` 减少弹窗。

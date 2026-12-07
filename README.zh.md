@@ -285,6 +285,13 @@ node cli.mjs status
 3. **额度**：真实投递会消耗目标端额度。
 4. **队列不加密**：本机 `~/.agent-bus`，权限随当前用户。
 
+### 额度路由与兜底
+
+`to: "auto"` 会按剩余额度选可路由的 agent。Codex 额度通过 `codex app-server` 的
+`account/rateLimits/read` 实时读取（5 小时 + 周两个窗口）；读不到会先自动探测一次。
+某端剩余低于 `routing.fallbackThreshold`（默认 3%）时跳过它，把工作交给 DSH 收尾，
+并在 `~/.agent-bus/handoffs/` 生成交接文档。
+
 ### 回滚
 
 ```powershell

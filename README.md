@@ -108,6 +108,14 @@ node cli.mjs agents       # self-check
 Then restart the Codex and Grok Build desktop apps so the MCP server is loaded, and ask each
 agent to call `bus_inbox` at the start of a session.
 
+### Quota-aware routing & fallback
+
+`to: "auto"` routes to the routable agent with the most remaining quota. Codex quota is read live
+through `codex app-server` (`account/rateLimits/read`, 5-hour + weekly windows); when quota is
+unknown the bus probes once first. An agent below `routing.fallbackThreshold` (default 3%) is
+skipped and the work is handed to DSH to finish, with a handoff document written to
+`~/.agent-bus/handoffs/`.
+
 See **[bus/README.md](bus/README.md)** for the full protocol, configuration and rollback.
 
 ---

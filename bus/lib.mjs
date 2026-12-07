@@ -171,3 +171,18 @@ export function fileMtime(path) {
     return 0
   }
 }
+
+/** Per-agent runtime state: quota reading, failure streak, cooldown. */
+export const AGENTS_STATE_PATH = join(BUS_DIR, 'agents-state.json')
+
+export function loadAgentState() {
+  const state = readJson(AGENTS_STATE_PATH, null)
+  if (!state || typeof state !== 'object') return { agents: {}, updatedAt: null }
+  state.agents = state.agents && typeof state.agents === 'object' ? state.agents : {}
+  return state
+}
+
+export function saveAgentState(state) {
+  state.updatedAt = Date.now()
+  writeJsonAtomic(AGENTS_STATE_PATH, state)
+}

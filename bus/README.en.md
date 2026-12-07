@@ -110,6 +110,47 @@ to reply, use bus_send({ "to": "codex", ... }).
 - `codex.resume=false`: queue only, never try to wake a session (quieter).
 - `grok.mode="exec"`: use `grok agent headless --resume <id> --message` instead (experimental).
 
+## Quota-aware routing & fallback
+
+### Where quota comes from
+
+- **Codex**: the bus reads real plan usage through `codex app-server` JSON-RPC `account/rateLimits/read`. Two windows:
+  - `fiveHour` (primary, 300 min)
+  - `weekly` (secondary, 10080 min)
+  Remaining % = 100 − usedPercent; the lower of the two is the effective remaining.
+- **Grok**: tries `grok usage --json` (unavailable on the local 1.0.98 build → null).
+- **Other**: set `quotaProbe.cmd` on the agent (first number in stdout is the percentage).
+- **Manual**: `node cli.mjs quota-report --agent codex --weekly 5 --five-hour 20`.
+
+When quota is unknown or stale (default 300 s TTL), the next route/query **probes once first**.
+
+### Routing & fallback rules
+
+1. `to: "auto"` picks the routable agent with the most remaining quota (skips cooling-down and below-threshold agents).
+2. An explicit target below `routing.fallbackThreshold` (default 3%) is **not used**; the message goes to `routing.fallbackAgent` (default dsh) instead.
+3. A usage-limit failure cools the agent down and re-routes to DSH the same way.
+4. Every fallback writes a handoff document under `~/.agent-bus/handoffs/`.
+
+### Commands
+
+```bash
+node cli.mjs quota                                   # show quotas (auto-probes when unknown)
+node cli.mjs quota-report --agent codex --weekly 5
+node cli.mjs quota-report --agent grok --remaining 40
+```
+
+### Config
+
+```json
+"routing": {
+  "cooldownMinutes": 30,
+  "fallbackAgent": "dsh",
+  "fallbackThreshold": 3,
+  "probeTtlSeconds": 300,
+  "probeBeforeRoute": true
+}
+```
+
 ## Known limitations
 
 1. **Codex headless approval** — in non-interactive sessions (`codex exec`), MCP tools are

@@ -43,9 +43,11 @@ const existing = readJson(CONFIG_PATH, {})
 const config = {
   port: existing.port ?? DEFAULT_PORT,
   token: existing.token ?? randomBytes(24).toString('hex'),
+  routing: existing.routing ?? { cooldownMinutes: 30, fallbackAgent: 'dsh', fallbackThreshold: 3 },
   agents: {
     dsh: {
       kind: 'http',
+      routable: false,
       url: readTrimmed(join(DSH_BRIDGE_DIR, 'endpoint')) || 'http://127.0.0.1:53658/codex-bridge',
       tokenFile: join(DSH_BRIDGE_DIR, 'token'),
       autoDeliver: true,
@@ -54,6 +56,7 @@ const config = {
     },
     codex: {
       kind: 'codex',
+      routable: true,
       autoDeliver: true,
       resume: true,
       defaultSession: existing.agents?.codex?.defaultSession ?? null,
@@ -61,6 +64,7 @@ const config = {
     },
     grok: {
       kind: 'grok',
+      routable: true,
       mode: 'queue',
       bin: existsSync(GROK_BIN) ? GROK_BIN : 'grok',
       autoDeliver: true,
